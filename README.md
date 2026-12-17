@@ -128,6 +128,7 @@ See `backend/.env.example`:
 ### Frontend (`frontend/.env`)
 See `frontend/.env.example`:
 - `VITE_API_BASE_URL` (leave empty locally to use Vite's `/api` proxy; set to Render URL in production)
+- `VITE_MAPTILER_API_KEY` (optional; if set, uses MapTiler `dataviz-dark` tiles; otherwise falls back to OpenStreetMap standard tiles with a dark-navy CSS theme)
 
 ---
 

@@ -2,6 +2,8 @@
 import logging
 from typing import Dict, List, Tuple
 
+import requests
+from django.conf import settings
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -17,16 +19,50 @@ from .services.weather import fetch_weather_for_coordinates
 logger = logging.getLogger(__name__)
 
 
+def _probe_url(url: str, params: dict | None = None, timeout: float = 3.0) -> bool:
+    try:
+        resp = requests.get(url, params=params, timeout=timeout)
+        return resp.status_code < 500
+    except requests.RequestException:
+        return False
+
+
 class HealthCheckView(APIView):
-    """Lightweight health check endpoint for readiness and frontend status."""
+    """Health check endpoint reporting backend, routing, and weather availability."""
 
     def get(self, request):
+        routing_provider = "Mapbox" if settings.MAPBOX_ACCESS_TOKEN else "OSRM"
+        weather_provider = "Open-Meteo"
+
+        if settings.MAPBOX_ACCESS_TOKEN:
+            routing_ok = _probe_url(
+                "https://api.mapbox.com/geocoding/v5/mapbox.places/Chicago.json",
+                params={"access_token": settings.MAPBOX_ACCESS_TOKEN, "limit": 1},
+            )
+        else:
+            routing_ok = _probe_url(
+                f"{settings.OSRM_BASE_URL}/nearest/v1/driving/-87.6298,41.8781"
+            )
+
+        weather_ok = _probe_url(
+            settings.OPEN_METEO_BASE_URL,
+            params={
+                "latitude": "41.8781",
+                "longitude": "-87.6298",
+                "hourly": "wind_speed_10m",
+                "forecast_days": 1,
+            },
+        )
+
+        overall_status = "ok" if (routing_ok and weather_ok) else "degraded"
         return Response(
             {
-                "status": "ok",
-                "service": "weather-aware-truck-routing",
-                "weather_provider": "Open-Meteo",
-                "routing_provider": "OSRM",
+                "status": overall_status,
+                "backend_status": "online",
+                "routing_provider": routing_provider,
+                "routing_status": "available" if routing_ok else "unavailable",
+                "weather_provider": weather_provider,
+                "weather_status": "available" if weather_ok else "unavailable",
             }
         )
 

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CloudRain,
   Compass,
   Loader2,
+  RotateCcw,
   Route as RouteIcon,
   ShieldCheck,
   Sliders,
@@ -12,11 +13,19 @@ import {
 import { analyzeRoutes, checkHealth } from "./api";
 import CheckpointInspector from "./components/CheckpointInspector";
 import RouteComparisonCards from "./components/RouteComparisonCards";
-import RouteMap from "./components/RouteMap";
+import RouteMap, { getTileConfig } from "./components/RouteMap";
 
 function getDefaultDate() {
   const d = new Date();
   return d.toISOString().slice(0, 10);
+}
+
+function formatDuration(seconds) {
+  if (seconds === undefined || seconds === null) return "—";
+  const totalMins = Math.round(seconds / 60);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
 }
 
 export default function App() {
@@ -28,6 +37,10 @@ export default function App() {
   const [intervalMiles, setIntervalMiles] = useState(25);
 
   const [health, setHealth] = useState(null);
+  const [tileStatus, setTileStatus] = useState(() => ({
+    status: "checking",
+    provider: getTileConfig().provider,
+  }));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [analysis, setAnalysis] = useState(null);
@@ -37,10 +50,18 @@ export default function App() {
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [forecastOffsetHours, setForecastOffsetHours] = useState(0);
 
-  useEffect(() => {
+  const refreshHealth = useCallback(() => {
     checkHealth()
       .then((res) => setHealth(res))
       .catch(() => setHealth(null));
+  }, []);
+
+  useEffect(() => {
+    refreshHealth();
+  }, [refreshHealth]);
+
+  const handleTileStatusChange = useCallback((status, provider) => {
+    setTileStatus({ status, provider });
   }, []);
 
   async function handleSubmit(e) {
@@ -79,6 +100,14 @@ export default function App() {
     }
   }
 
+  function handleReset() {
+    setAnalysis(null);
+    setSelectedRouteId(null);
+    setSelectedCheckpoint(null);
+    setError("");
+    setForecastOffsetHours(0);
+  }
+
   function handleSelectRoute(routeId) {
     setSelectedRouteId(routeId);
     const route = analysis?.routes?.find((r) => r.route_id === routeId);
@@ -92,8 +121,32 @@ export default function App() {
   }
 
   const maxSupportedHours = analysis?.weather_meta?.max_forecast_hours ?? 48;
-  const sliderOutOfRange =
-    analysis && forecastOffsetHours > maxSupportedHours;
+  const sliderOutOfRange = analysis && forecastOffsetHours > maxSupportedHours;
+
+  const backendUp = Boolean(health && health.backend_status === "online");
+  const routingUp = health?.routing_status === "available";
+  const weatherUp = health?.weather_status === "available";
+  const tilesUp = tileStatus.status === "available";
+  const allSystemsGo = backendUp && routingUp && weatherUp && tilesUp;
+  const anyCriticalDown = !backendUp || !routingUp || !weatherUp;
+
+  const statusPillClass = !backendUp
+    ? "offline"
+    : anyCriticalDown || tileStatus.status === "unavailable"
+    ? "degraded"
+    : "";
+
+  const statusLabel = !backendUp
+    ? "Backend Offline"
+    : allSystemsGo
+    ? "All Systems Operational"
+    : !routingUp || !weatherUp
+    ? "Provider Degraded"
+    : tileStatus.status === "unavailable"
+    ? "Map Tiles Degraded"
+    : "Backend Online";
+
+  const rec = analysis?.recommendation;
 
   return (
     <div className="app-shell">
@@ -112,16 +165,37 @@ export default function App() {
 
         <div className="header-status">
           <span>
-            Weather:{" "}
-            <strong>{health?.weather_provider || "Open-Meteo"}</strong>
+            Routing:{" "}
+            <strong style={{ color: routingUp ? "#34d399" : "#fbbf24" }}>
+              {health?.routing_provider || "OSRM"} (
+              {health ? (routingUp ? "OK" : "Unavailable") : "—"})
+            </strong>
           </span>
           <span>
-            Routing:{" "}
-            <strong>{health?.routing_provider || "OSRM"}</strong>
+            Weather:{" "}
+            <strong style={{ color: weatherUp ? "#34d399" : "#fbbf24" }}>
+              {health?.weather_provider || "Open-Meteo"} (
+              {health ? (weatherUp ? "OK" : "Unavailable") : "—"})
+            </strong>
           </span>
-          <span className={`status-pill ${health ? "" : "offline"}`}>
+          <span>
+            Map:{" "}
+            <strong
+              style={{
+                color:
+                  tileStatus.status === "available"
+                    ? "#34d399"
+                    : tileStatus.status === "unavailable"
+                    ? "#f87171"
+                    : "#94a3b8",
+              }}
+            >
+              {tileStatus.provider}
+            </strong>
+          </span>
+          <span className={`status-pill ${statusPillClass}`}>
             <span className="status-dot" />
-            {health ? "API Connected" : "API Offline"}
+            {statusLabel}
           </span>
         </div>
       </header>
@@ -262,30 +336,42 @@ export default function App() {
                 </div>
               </div>
 
-              <button
-                type="submit"
-                className="primary-btn"
-                disabled={loading}
-              >
-                {loading ? (
-                  <>
-                    <Loader2 size={16} className="spin" />
-                    Analyzing Routes &amp; Weather...
-                  </>
-                ) : (
-                  <>
-                    <RouteIcon size={16} />
-                    Analyze Routes
-                  </>
-                )}
-              </button>
+              <div className="btn-row">
+                <button
+                  type="submit"
+                  className="primary-btn"
+                  disabled={loading}
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 size={16} className="spin" />
+                      Analyzing...
+                    </>
+                  ) : (
+                    <>
+                      <RouteIcon size={16} />
+                      Analyze Routes
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={handleReset}
+                  disabled={loading || (!analysis && !error)}
+                  title="Reset analysis"
+                >
+                  <RotateCcw size={15} />
+                  Reset
+                </button>
+              </div>
             </form>
           </section>
 
           <CheckpointInspector checkpoint={selectedCheckpoint} />
         </aside>
 
-        {/* Right Main Area: Recommendation Banner, Map + Heatmap Slider, Route Comparison Cards */}
+        {/* Right Main Area: Recommendation Summary, Map + Heatmap Slider, Route Comparison Cards */}
         <section className="main-col">
           {error && (
             <div className="alert-box alert-error">
@@ -301,27 +387,108 @@ export default function App() {
             </div>
           )}
 
-          {analysis?.recommendation && (
+          {analysis?.weather_meta?.warning && (
+            <div className="alert-box alert-warning">
+              <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+              <div>{analysis.weather_meta.warning}</div>
+            </div>
+          )}
+
+          {rec && (
             <div
-              className={`alert-box ${
-                analysis.recommendation.all_routes_unsafe
-                  ? "alert-error"
-                  : "alert-info"
-              }`}
+              className={`panel-card`}
+              style={{
+                borderColor: rec.all_routes_unsafe
+                  ? "rgba(239, 68, 68, 0.5)"
+                  : "rgba(20, 184, 166, 0.45)",
+              }}
             >
-              {analysis.recommendation.all_routes_unsafe ? (
-                <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-              ) : (
-                <ShieldCheck size={18} style={{ flexShrink: 0 }} />
-              )}
-              <div>
-                <strong>
-                  {analysis.recommendation.all_routes_unsafe
-                    ? "Travel Advisory — Unsafe Conditions"
-                    : `Recommended: ${analysis.recommendation.recommended_route_name}`}
-                </strong>
-                <div style={{ marginTop: 2 }}>
-                  {analysis.recommendation.explanation}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "0.65rem",
+                }}
+              >
+                {rec.all_routes_unsafe ? (
+                  <AlertTriangle
+                    size={20}
+                    color="#f87171"
+                    style={{ flexShrink: 0, marginTop: 2 }}
+                  />
+                ) : (
+                  <ShieldCheck
+                    size={20}
+                    color="#34d399"
+                    style={{ flexShrink: 0, marginTop: 2 }}
+                  />
+                )}
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 700, fontSize: "0.95rem" }}>
+                    {rec.all_routes_unsafe
+                      ? "Travel Advisory — All Routes Unsafe (NO TRAVEL)"
+                      : `Recommended Route: ${rec.recommended_route_name}`}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "0.82rem",
+                      color: "var(--text-secondary)",
+                      marginTop: 2,
+                    }}
+                  >
+                    {rec.explanation}
+                  </div>
+                </div>
+              </div>
+
+              <div className="summary-metrics-bar">
+                <div className="metric-cell">
+                  <div className="metric-label">Total Distance</div>
+                  <div className="metric-value">
+                    {rec.total_distance_miles} mi
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-label">Est. Duration</div>
+                  <div className="metric-value">
+                    {formatDuration(rec.travel_duration_seconds)}
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-label">Severe-Risk Miles</div>
+                  <div
+                    className="metric-value"
+                    style={{
+                      color:
+                        rec.severe_miles > 0 ? "#f87171" : "var(--text-primary)",
+                    }}
+                  >
+                    {rec.severe_miles} mi
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-label">High-Risk Miles</div>
+                  <div
+                    className="metric-value"
+                    style={{
+                      color:
+                        rec.high_risk_miles > 0
+                          ? "#fb923c"
+                          : "var(--text-primary)",
+                    }}
+                  >
+                    {rec.high_risk_miles} mi
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-label">Avg Risk Score</div>
+                  <div className="metric-value">
+                    {rec.average_risk_score?.toFixed(2)}
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-label">Checkpoints</div>
+                  <div className="metric-value">{rec.checkpoint_count}</div>
                 </div>
               </div>
             </div>
@@ -361,6 +528,7 @@ export default function App() {
               onSelectCheckpoint={setSelectedCheckpoint}
               showHeatmap={showHeatmap}
               forecastOffsetHours={forecastOffsetHours}
+              onTileStatusChange={handleTileStatusChange}
             />
 
             <div className="map-legend">

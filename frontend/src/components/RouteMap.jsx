@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import {
   Circle,
   CircleMarker,
@@ -19,28 +19,53 @@ export const RISK_COLORS = {
   "NO TRAVEL": "#dc2626",
 };
 
-function FitBounds({ routes, origin, destination }) {
+export function getTileConfig() {
+  const maptilerKey = (import.meta.env.VITE_MAPTILER_API_KEY || "").trim();
+  if (maptilerKey) {
+    return {
+      provider: "MapTiler",
+      isOsmFallback: false,
+      url: `https://api.maptiler.com/maps/dataviz-dark/256/{z}/{x}/{y}.png?key=${encodeURIComponent(
+        maptilerKey
+      )}`,
+      attribution:
+        '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    };
+  }
+  return {
+    provider: "OpenStreetMap",
+    isOsmFallback: true,
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  };
+}
+
+function FitBounds({ selectedRoute, routes, origin, destination }) {
   const map = useMap();
 
   useEffect(() => {
     const points = [];
-    if (origin) points.push([origin.lat, origin.lon]);
-    if (destination) points.push([destination.lat, destination.lon]);
-    if (routes?.length) {
-      routes.forEach((r) => {
+    const targetRoutes = selectedRoute ? [selectedRoute] : routes || [];
+
+    if (targetRoutes.length) {
+      targetRoutes.forEach((r) => {
         if (r.geometry?.length) {
-          // Sample every 10th point for fast bounds calculation
           for (let i = 0; i < r.geometry.length; i += 10) {
             points.push(r.geometry[i]);
           }
           points.push(r.geometry[r.geometry.length - 1]);
         }
       });
+    } else {
+      if (origin) points.push([origin.lat, origin.lon]);
+      if (destination) points.push([destination.lat, destination.lon]);
     }
+
     if (points.length >= 2) {
       map.fitBounds(points, { padding: [36, 36] });
     }
-  }, [map, routes, origin, destination]);
+  }, [map, selectedRoute, routes, origin, destination]);
 
   return null;
 }
@@ -67,7 +92,11 @@ export default function RouteMap({
   onSelectCheckpoint,
   showHeatmap,
   forecastOffsetHours,
+  onTileStatusChange,
 }) {
+  const tileConfig = useMemo(() => getTileConfig(), []);
+  const errorCountRef = useRef(0);
+
   const routes = analysis?.routes || [];
   const origin = analysis?.request?.origin;
   const destination = analysis?.request?.destination;
@@ -77,18 +106,35 @@ export default function RouteMap({
   const defaultCenter = origin ? [origin.lat, origin.lon] : [39.8283, -98.5795];
 
   return (
-    <div className="map-wrapper">
+    <div className={`map-wrapper ${tileConfig.isOsmFallback ? "osm-dark-tiles" : ""}`}>
       <MapContainer
         center={defaultCenter}
         zoom={origin ? 6 : 4}
         scrollWheelZoom={true}
       >
         <TileLayer
-          attribution='&copy; <a href="https://carto.com/">CARTO</a>'
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+          attribution={tileConfig.attribution}
+          url={tileConfig.url}
+          eventHandlers={{
+            tileload: () => {
+              errorCountRef.current = 0;
+              onTileStatusChange?.("available", tileConfig.provider);
+            },
+            tileerror: () => {
+              errorCountRef.current += 1;
+              if (errorCountRef.current >= 3) {
+                onTileStatusChange?.("unavailable", tileConfig.provider);
+              }
+            },
+          }}
         />
 
-        <FitBounds routes={routes} origin={origin} destination={destination} />
+        <FitBounds
+          selectedRoute={selectedRoute}
+          routes={routes}
+          origin={origin}
+          destination={destination}
+        />
 
         {/* Draw non-selected routes underneath */}
         {routes
@@ -172,7 +218,7 @@ export default function RouteMap({
               }}
             >
               <Popup>
-                <div style={{ color: "#0f172a", minWidth: 180 }}>
+                <div style={{ color: "#0f172a", minWidth: 190 }}>
                   <strong>
                     {cp.index === 0
                       ? "Origin (Mile 0)"
@@ -188,6 +234,8 @@ export default function RouteMap({
                     Rain: {cp.weather?.rain_in_per_hr ?? "N/A"} in/hr
                     <br />
                     Snow: {cp.weather?.snow_in_per_hr ?? "N/A"} in/hr
+                    <br />
+                    Forecast: {cp.weather?.forecast_timestamp || "N/A"}
                   </div>
                 </div>
               </Popup>

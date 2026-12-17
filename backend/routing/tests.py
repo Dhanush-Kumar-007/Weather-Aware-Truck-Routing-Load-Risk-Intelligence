@@ -22,7 +22,12 @@ from routing.services.risk_engine import (
     calculate_wind_risk,
 )
 from routing.services.routing import RouteOption
-from routing.services.weather import WeatherObservation
+from routing.services.weather import (
+    WeatherObservation,
+    _convert_precip_to_inches,
+    _convert_wind_to_mph,
+    fetch_weather_for_coordinates,
+)
 
 
 class RiskEngineTests(TestCase):
@@ -149,15 +154,61 @@ class RecommendationEngineTests(TestCase):
         self.assertIsNone(summary["recommended_route_id"])
         self.assertEqual(ranked[0]["recommendation_status"], "UNSAFE / NO TRAVEL")
 
+    def test_lexicographic_tie_breakers(self):
+        # Tie on severe (0) and high (0), r_low_avg wins on average risk score
+        r_high_avg = self._make_route("r1", "Route 1", 3600, [(0, LOW, 1.0), (50, MODERATE, 2.0)])
+        r_low_avg = self._make_route("r2", "Route 2", 5400, [(0, LOW, 1.0), (50, LOW, 1.0)])
+        ranked, _ = rank_and_recommend_routes([r_high_avg, r_low_avg])
+        self.assertEqual(ranked[0]["route_id"], "r2")
+
+        # Tie on all risk metrics -> shortest travel time wins
+        r_slow = self._make_route("r3", "Route 3", 7200, [(0, LOW, 1.0), (50, LOW, 1.0)])
+        r_fast = self._make_route("r4", "Route 4", 3600, [(0, LOW, 1.0), (50, LOW, 1.0)])
+        ranked2, _ = rank_and_recommend_routes([r_slow, r_fast])
+        self.assertEqual(ranked2[0]["route_id"], "r4")
+
+
+class WeatherConversionAndMissingDataTests(TestCase):
+    def test_unit_conversions(self):
+        self.assertAlmostEqual(_convert_wind_to_mph(100.0, "km/h"), 62.1371, places=3)
+        self.assertAlmostEqual(_convert_wind_to_mph(10.0, "m/s"), 22.3694, places=3)
+        self.assertAlmostEqual(_convert_precip_to_inches(2.54, "cm"), 1.0, places=3)
+        self.assertAlmostEqual(_convert_precip_to_inches(25.4, "mm"), 1.0, places=3)
+
+    @patch("routing.services.weather.requests.get")
+    def test_missing_weather_data_handled_gracefully(self, mock_get):
+        mock_get.side_effect = Exception("Network timeout") if False else None
+        import requests
+        mock_get.side_effect = requests.RequestException("Simulated API outage")
+        dep = datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc)
+        obs, meta = fetch_weather_for_coordinates([(41.8781, -87.6298, dep)], dep)
+        self.assertEqual(len(obs), 1)
+        self.assertFalse(obs[0].data_available)
+        self.assertIsNone(obs[0].wind_mph)
+        self.assertIsNotNone(meta["warning"])
+
 
 class AnalyzeRoutesAPITests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-    def test_health_endpoint(self):
+    @patch("routing.views._probe_url", return_value=True)
+    def test_health_endpoint(self, mock_probe):
         resp = self.client.get("/api/health/")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["status"], "ok")
+        body = resp.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["routing_status"], "available")
+        self.assertEqual(body["weather_status"], "available")
+
+    @patch("routing.views._probe_url", side_effect=[True, False])
+    def test_health_endpoint_degraded_when_weather_down(self, mock_probe):
+        resp = self.client.get("/api/health/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "degraded")
+        self.assertEqual(body["routing_status"], "available")
+        self.assertEqual(body["weather_status"], "unavailable")
 
     def test_validation_rejects_same_origin_and_dest(self):
         resp = self.client.post(
