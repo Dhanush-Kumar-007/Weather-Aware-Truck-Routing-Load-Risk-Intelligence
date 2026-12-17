@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Circle,
   CircleMarker,
@@ -19,26 +19,28 @@ export const RISK_COLORS = {
   "NO TRAVEL": "#dc2626",
 };
 
-export function getTileConfig() {
+const OSM_TILE_CONFIG = {
+  provider: "OpenStreetMap",
+  isOsmFallback: true,
+  url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  attribution:
+    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+};
+
+export function getTileConfig(forceOsmFallback = false) {
   const maptilerKey = (import.meta.env.VITE_MAPTILER_API_KEY || "").trim();
-  if (maptilerKey) {
+  if (maptilerKey && !forceOsmFallback) {
     return {
       provider: "MapTiler",
       isOsmFallback: false,
-      url: `https://api.maptiler.com/maps/dataviz-dark/256/{z}/{x}/{y}.png?key=${encodeURIComponent(
+      url: `https://api.maptiler.com/maps/streets-v2-dark/256/{z}/{x}/{y}.png?key=${encodeURIComponent(
         maptilerKey
       )}`,
       attribution:
         '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     };
   }
-  return {
-    provider: "OpenStreetMap",
-    isOsmFallback: true,
-    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    attribution:
-      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  };
+  return OSM_TILE_CONFIG;
 }
 
 function FitBounds({ selectedRoute, routes, origin, destination }) {
@@ -94,7 +96,11 @@ export default function RouteMap({
   forecastOffsetHours,
   onTileStatusChange,
 }) {
-  const tileConfig = useMemo(() => getTileConfig(), []);
+  const [forceOsmFallback, setForceOsmFallback] = useState(false);
+  const tileConfig = useMemo(
+    () => getTileConfig(forceOsmFallback),
+    [forceOsmFallback]
+  );
   const errorCountRef = useRef(0);
 
   const routes = analysis?.routes || [];
@@ -113,6 +119,7 @@ export default function RouteMap({
         scrollWheelZoom={true}
       >
         <TileLayer
+          key={tileConfig.provider}
           attribution={tileConfig.attribution}
           url={tileConfig.url}
           eventHandlers={{
@@ -122,6 +129,12 @@ export default function RouteMap({
             },
             tileerror: () => {
               errorCountRef.current += 1;
+              if (!forceOsmFallback && tileConfig.provider === "MapTiler") {
+                // Automatically fall back to OpenStreetMap if MapTiler key is rejected/restricted
+                errorCountRef.current = 0;
+                setForceOsmFallback(true);
+                return;
+              }
               if (errorCountRef.current >= 3) {
                 onTileStatusChange?.("unavailable", tileConfig.provider);
               }
